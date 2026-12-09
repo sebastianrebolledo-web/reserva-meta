@@ -106,7 +106,7 @@ gcloud run deploy "$BACKEND_SERVICE" \
   --allow-unauthenticated \
   --port 8080 \
   --memory 512Mi \
-  --set-env-vars "ENVIRONMENT=production,PORT=8080,DATABASE_URL=/app/data/metaquest.db,GOOGLE_AUTH_MODE=oauth2,GOOGLE_CLIENT_ID=1020994005675-p9f6k1qm30it29o3aasjjep665mhhtm8.apps.googleusercontent.com,GOOGLE_CALENDAR_ID=primary,GMAIL_SENDER_EMAIL=soporteti@grupotecfluid.com,CORPORATE_DOMAIN=grupotecfluid.com,IT_SUPPORT_EMAIL=soporteti@grupotecfluid.com,ADMIN_EMAIL=soporteti@grupotecfluid.com,JWT_EXPIRE_HOURS=8,ALLOWED_ORIGINS=*" \
+  --set-env-vars "ENVIRONMENT=production,DATABASE_URL=/app/data/metaquest.db,GOOGLE_AUTH_MODE=oauth2,GOOGLE_CLIENT_ID=1020994005675-p9f6k1qm30it29o3aasjjep665mhhtm8.apps.googleusercontent.com,GOOGLE_CALENDAR_ID=primary,GMAIL_SENDER_EMAIL=soporteti@grupotecfluid.com,CORPORATE_DOMAIN=grupotecfluid.com,IT_SUPPORT_EMAIL=soporteti@grupotecfluid.com,ADMIN_EMAIL=soporteti@grupotecfluid.com,JWT_EXPIRE_HOURS=8,ALLOWED_ORIGINS=*" \
   --set-secrets "GOOGLE_CLIENT_SECRET=vr-google-client-secret:latest,GOOGLE_REFRESH_TOKEN=vr-google-refresh-token:latest,SECRET_KEY=vr-secret-key:latest,ADMIN_PASSWORD=vr-admin-password:latest" \
   --quiet
 
@@ -142,7 +142,7 @@ gcloud run deploy "$FRONTEND_SERVICE" \
   --allow-unauthenticated \
   --port 8080 \
   --memory 512Mi \
-  --set-env-vars "NODE_ENV=production,PORT=8080,BACKEND_INTERNAL_URL=$BACKEND_URL" \
+  --set-env-vars "NODE_ENV=production,BACKEND_INTERNAL_URL=$BACKEND_URL" \
   --quiet
 
 FRONTEND_URL=$(gcloud run services describe "$FRONTEND_SERVICE" \
@@ -158,7 +158,7 @@ echo "6/6. Actualizando CORS del Backend con URL del Frontend..."
 gcloud run services update "$BACKEND_SERVICE" \
   --region "$REGION" \
   --project "$PROJECT_ID" \
-  --update-env-vars "FRONTEND_URL=$FRONTEND_URL,ALLOWED_ORIGINS=$FRONTEND_URL,http://localhost:3000" \
+  --update-env-vars "^@^FRONTEND_URL=$FRONTEND_URL@ALLOWED_ORIGINS=$FRONTEND_URL,http://localhost:3000" \
   --quiet
 
 # ──────────────────────────────────────────────
