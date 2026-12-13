@@ -9,10 +9,14 @@ from app.schemas.reservation import ReservationCreate
 logger = logging.getLogger(__name__)
 
 
-def create_calendar_event(reservation: ReservationCreate) -> Dict[str, Any]:
+def create_calendar_event(
+    reservation: ReservationCreate,
+    folio: Optional[str] = None,
+    acta_pdf_url: Optional[str] = None,
+) -> Dict[str, Any]:
     """
     Crea un evento de reserva en Google Calendar usando la API oficial v3.
-    Si no hay credenciales configuradas, genera un ID simulado para pruebas locales.
+    Adjunta el Acta de Préstamo PDF cuando está disponible e incluye recordatorio 1 día antes.
     """
     creds = get_google_credentials()
     
@@ -22,20 +26,25 @@ def create_calendar_event(reservation: ReservationCreate) -> Dict[str, Any]:
         for item in reservation.equipment_details
     )
 
+    acta_line = f"\n• Acta de Préstamo (PDF): {acta_pdf_url}\n" if acta_pdf_url else ""
+    folio_line = f"• Folio: {folio}\n" if folio else ""
+
     description = (
         "=== RESERVA DE EQUIPOS META QUEST / OCULUS ===\n\n"
+        f"{folio_line}"
         f"• Solicitante: {reservation.applicant_email}\n"
         f"• KAM Responsable: {reservation.kam_name}\n"
-        f"• Gerencia Comercial: {reservation.commercial_management}\n"
+        f"• División Comercial: {reservation.commercial_management}\n"
         f"• Cliente: {reservation.client_name}\n"
-        f"• Período de Préstamo: {reservation.request_date.isoformat()} hasta {reservation.delivery_date.isoformat()} ({reservation.duration_days} días)\n\n"
+        f"• Período de Préstamo: {reservation.request_date.isoformat()} hasta {reservation.delivery_date.isoformat()} ({reservation.duration_days} días hábiles)\n\n"
         "• Equipos Solicitados:\n"
-        f"{equipment_lines}\n\n"
+        f"{equipment_lines}\n"
+        f"{acta_line}\n"
         + (f"• Observaciones:\n  {reservation.notes}\n\n" if reservation.notes else "")
         + "Notificado a: " + settings.IT_SUPPORT_EMAIL
     )
 
-    event_body = {
+    event_body: Dict[str, Any] = {
         "summary": f"Reserva Meta Quest - {reservation.client_name} ({reservation.kam_name})",
         "description": description,
         "start": {
@@ -59,6 +68,16 @@ def create_calendar_event(reservation: ReservationCreate) -> Dict[str, Any]:
         },
     }
 
+    if acta_pdf_url:
+        pdf_title = f"Acta_Prestamo_{folio or reservation.client_name.replace(' ', '_')}.pdf"
+        event_body["attachments"] = [
+            {
+                "fileUrl": acta_pdf_url,
+                "title": pdf_title,
+                "mimeType": "application/pdf",
+            }
+        ]
+
     if not creds:
         mock_id = f"mock-cal-{uuid.uuid4().hex[:8]}"
         logger.info("[MODO SIMULACIÓN] Creando evento simulado en Google Calendar: %s", mock_id)
@@ -70,11 +89,28 @@ def create_calendar_event(reservation: ReservationCreate) -> Dict[str, Any]:
 
     try:
         service = build("calendar", "v3", credentials=creds, cache_discovery=False)
-        created_event = (
-            service.events()
-            .insert(calendarId=settings.GOOGLE_CALENDAR_ID, body=event_body)
-            .execute()
-        )
+        try:
+            created_event = (
+                service.events()
+                .insert(
+                    calendarId=settings.GOOGLE_CALENDAR_ID,
+                    body=event_body,
+                    supportsAttachments=True,
+                )
+                .execute()
+            )
+        except Exception as attach_exc:
+            # Si Calendar API rechaza fileUrl no-Drive en attachments, reintentar sin attachments (el enlace PDF ya va en la descripción)
+            if "attachments" in event_body:
+                logger.warning("Reintentando evento Calendar sin attachments nativos (%s)", attach_exc)
+                event_body_no_attach = {k: v for k, v in event_body.items() if k != "attachments"}
+                created_event = (
+                    service.events()
+                    .insert(calendarId=settings.GOOGLE_CALENDAR_ID, body=event_body_no_attach)
+                    .execute()
+                )
+            else:
+                raise
         logger.info("Evento creado con éxito en Google Calendar: %s", created_event.get("id"))
         return {
             "id": created_event.get("id"),

@@ -1,6 +1,9 @@
+import base64
+import html as html_escape
 import io
+import logging
 from datetime import date
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from app.schemas.reservation import ReservationCreate
 
 # ReportLab imports
@@ -15,9 +18,13 @@ from reportlab.platypus import (
     TableStyle,
     HRFlowable,
     KeepTogether,
+    Image as RLImage,
 )
+from reportlab.graphics.shapes import Drawing, Rect
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+
+logger = logging.getLogger(__name__)
 
 PRIMARY_BLUE = colors.HexColor("#024c80")
 LIGHT_BLUE_BG = colors.HexColor("#f0f6fb")
@@ -26,33 +33,101 @@ TEXT_DARK = colors.HexColor("#1e293b")
 TEXT_MUTED = colors.HexColor("#64748b")
 
 
-def get_standard_equipment_rows(reservation: ReservationCreate) -> List[Dict[str, Any]]:
+def _get_template_safe() -> Dict[str, Any]:
+    """Obtiene la plantilla guardada en BD o retorna los valores por defecto."""
+    try:
+        from app.db.crud import get_acta_template
+        return get_acta_template()
+    except Exception:
+        return {
+            "title": "ACTA DE PRÉSTAMO",
+            "subtitle": "Solicitud de equipamiento Meta Quest",
+            "terms_text": (
+                "Los equipos entregados deben ser usados exclusivamente por el usuario designado y sus respectivos "
+                "clientes para la muestra del Showroom virtual Tecfluid Solutions. El colaborador se hace "
+                "responsable del cuidado, protección y buen uso de los equipos en préstamo desde el momento de su "
+                "recepción hasta su devolución física."
+            ),
+            "footer_text": "Grupo Tecfluid S.A. — Avenida La Montaña 58, Colina, Santiago, Chile.",
+            "base_items": [
+                {"quantity": 1, "description": "Visor Meta Quest 3."},
+                {"quantity": 2, "description": "Controles."},
+                {"quantity": 1, "description": "Cable de carga."},
+                {"quantity": 4, "description": "Pila Duracell recargable."},
+                {"quantity": 1, "description": "Adaptador de carga (con adaptador de enchufe americano)."},
+                {"quantity": 1, "description": "Cargador para pilas Duracell."},
+                {"quantity": 1, "description": "Maletín para visor."},
+            ],
+            "logo_base64": "",
+        }
+
+
+def _empty_checkbox_drawing() -> Drawing:
+    """Dibuja un recuadro vacío sin marcar para Entrega / Devolución."""
+    d = Drawing(12, 12)
+    d.add(
+        Rect(
+            1,
+            1,
+            10,
+            10,
+            strokeColor=colors.HexColor("#64748b"),
+            fillColor=None,
+            strokeWidth=1.0,
+        )
+    )
+    return d
+
+
+def _load_logo_flowable(logo_base64: str) -> List[Any]:
+    """Convierte el logo real en base64 a un Image de ReportLab manteniendo aspecto."""
+    if not logo_base64:
+        return []
+    try:
+        raw_b64 = logo_base64.split(",", 1)[1] if "," in logo_base64 else logo_base64
+        img_bytes = base64.b64decode(raw_b64)
+        img_buf = io.BytesIO(img_bytes)
+        img = RLImage(img_buf)
+        max_w, max_h = 150.0, 48.0
+        iw, ih = float(img.imageWidth or max_w), float(img.imageHeight or max_h)
+        scale = min(max_w / iw, max_h / ih, 1.0)
+        img.drawWidth = iw * scale
+        img.drawHeight = ih * scale
+        img.hAlign = "LEFT"
+        return [img]
+    except Exception as exc:
+        logger.warning("No se pudo decodificar logo_base64 para el PDF: %s", exc)
+        return []
+
+
+def get_standard_equipment_rows(
+    reservation: ReservationCreate,
+    template_items: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
     """
     Retorna la lista de elementos para el acta.
-    Incluye el kit estándar de la plantilla institucional y agrega los accesorios extra solicitados.
+    Incluye el kit estándar de la plantilla institucional y agrega los accesorios extra solicitados
+    evitando artículos repetidos.
     """
-    base_kit = [
-        {"quantity": 1, "description": "Visor Meta Quest 3."},
-        {"quantity": 2, "description": "Controles."},
-        {"quantity": 1, "description": "Cable de carga."},
-        {"quantity": 4, "description": "Pila Duracell recargable."},
-        {"quantity": 1, "description": "Adaptador de carga (con adaptador de enchufe americano)."},
-        {"quantity": 1, "description": "Cargador para pilas Duracell."},
-        {"quantity": 1, "description": "Maletín para visor."},
-    ]
+    base_kit = template_items if template_items else _get_template_safe()["base_items"]
 
-    # Identificar ítems extra en la reserva que no están en el kit base
+    # Identificar ítems extra en la reserva que no están en el kit base ni repetidos
     extra_items = []
-    base_names_lower = [item["description"].lower() for item in base_kit]
+    base_names_lower = [str(item.get("description", "")).lower() for item in base_kit]
 
     for eq in reservation.equipment_details:
         eq_name_lower = eq.name.lower()
-        # Si no es visor ni control ni cargador ya contemplado, agregarlo como ítem extra
-        is_already_covered = any(
-            ("visor" in eq_name_lower and "visor" in b) or
-            ("control" in eq_name_lower and "control" in b) or
-            ("malet" in eq_name_lower and "malet" in b)
-            for b in base_names_lower
+        # Evitar duplicar visor, controles, maletín/estuche o cargadores ya incluidos en el kit base
+        is_already_covered = (
+            "cargador rápido" in eq_name_lower
+            or "estuche rígido" in eq_name_lower
+            or any(
+                ("visor" in eq_name_lower and "visor" in b)
+                or ("control" in eq_name_lower and "control" in b)
+                or ("malet" in eq_name_lower and "malet" in b)
+                or ("cargador" in eq_name_lower and "cargador" in b)
+                for b in base_names_lower
+            )
         )
         if not is_already_covered:
             extra_items.append({
@@ -60,18 +135,30 @@ def get_standard_equipment_rows(reservation: ReservationCreate) -> List[Dict[str
                 "description": f"{eq.name}" + (f" ({eq.serial_or_notes})" if eq.serial_or_notes else ".")
             })
 
-    return base_kit + extra_items
+    return list(base_kit) + extra_items
 
 
 def generate_acta_html(reservation: ReservationCreate) -> str:
     """
-    Genera el HTML del Acta de Préstamo con un diseño pixel-perfect respecto
-    a la plantilla institucional, optimizado para visualización web e impresión PDF.
+    Genera el HTML del Acta de Préstamo usando la plantilla configurable actual.
     """
-    rows = get_standard_equipment_rows(reservation)
+    tpl = _get_template_safe()
+    rows = get_standard_equipment_rows(reservation, template_items=tpl.get("base_items"))
 
     req_date_str = reservation.request_date.strftime("%d/%m/%Y")
     delivery_date_str = reservation.delivery_date.strftime("%d/%m/%Y")
+
+    logo_b64 = tpl.get("logo_base64") or ""
+    if logo_b64:
+        src = logo_b64 if logo_b64.startswith("data:") else f"data:image/png;base64,{logo_b64}"
+        logo_html = f'<img src="{src}" alt="Logo" style="max-height:52px;max-width:180px;object-fit:contain;" />'
+    else:
+        logo_html = ""
+
+    title_html = html_escape.escape(tpl["title"])
+    subtitle_html = html_escape.escape(tpl["subtitle"])
+    terms_html = html_escape.escape(tpl["terms_text"])
+    footer_html = html_escape.escape(tpl["footer_text"])
 
     table_rows_html = "".join(
         f"""
@@ -320,20 +407,12 @@ def generate_acta_html(reservation: ReservationCreate) -> str:
       <tr>
         <td class="header-logo-cell">
           <div class="logo-container">
-            <svg width="44" height="44" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path d="M50 10C27.9 10 10 27.9 10 50C10 72.1 27.9 90 50 90C72.1 90 90 72.1 90 50" stroke="#024c80" stroke-width="10" stroke-linecap="round"/>
-              <path d="M50 24C35.6 24 24 35.6 24 50C24 64.4 35.6 76 50 76C64.4 76 76 64.4 76 50" stroke="#0284c7" stroke-width="8" stroke-linecap="round"/>
-              <circle cx="50" cy="50" r="12" fill="#38bdf8"/>
-            </svg>
-            <div class="logo-text">
-              <span class="logo-grupo">grupo</span>
-              <span class="logo-tecfluid">tecfluid</span>
-            </div>
+            {logo_html}
           </div>
         </td>
         <td class="header-title-cell">
-          <div class="acta-title">ACTA DE PRÉSTAMO</div>
-          <div class="acta-subtitle">Solicitud de equipamiento Meta Quest</div>
+          <div class="acta-title">{title_html}</div>
+          <div class="acta-subtitle">{subtitle_html}</div>
         </td>
       </tr>
     </table>
@@ -350,7 +429,7 @@ def generate_acta_html(reservation: ReservationCreate) -> str:
 
       <div class="form-cols">
         <div class="form-col">
-          <span class="form-label">Gerencia / Depto:</span>
+          <span class="form-label">División Comercial:</span>
           <span class="form-value-line">{reservation.commercial_management}</span>
         </div>
         <div class="form-col">
@@ -372,7 +451,7 @@ def generate_acta_html(reservation: ReservationCreate) -> str:
 
       <div class="form-row" style="margin-top: 4px;">
         <span class="form-label">Cliente / Actividad:</span>
-        <span class="form-value-line">{reservation.client_name} ({reservation.duration_days} días de préstamo)</span>
+        <span class="form-value-line">{reservation.client_name} ({reservation.duration_days} días hábiles de préstamo)</span>
       </div>
     </div>
 
@@ -395,7 +474,7 @@ def generate_acta_html(reservation: ReservationCreate) -> str:
     <!-- 3. TÉRMINOS Y CONDICIONES -->
     <div class="section-title">3. TÉRMINOS Y CONDICIONES</div>
     <div class="terms-box">
-      Los equipos entregados deben ser usados exclusivamente por el usuario designado y sus respectivos clientes para la muestra del Showroom virtual Tecfluid Solutions. El colaborador se hace responsable del cuidado, protección y buen uso de los equipos en préstamo desde el momento de su recepción hasta su devolución física.
+      {terms_html}
     </div>
 
     <!-- 4. REGISTRO DE FIRMAS -->
@@ -426,8 +505,7 @@ def generate_acta_html(reservation: ReservationCreate) -> str:
 
     <!-- Footer -->
     <div class="acta-footer">
-      <div class="company-name">Grupo Tecfluid S.A.</div>
-      <div>Avenida La Montaña 58, Colina, Santiago, Chile.</div>
+      <div>{footer_html}</div>
     </div>
   </div>
 </body>
@@ -593,16 +671,14 @@ def generate_acta_pdf(reservation: ReservationCreate) -> bytes:
     )
 
     story = []
+    tpl = _get_template_safe()
 
-    # 1. HEADER (Logo a la izquierda, Título a la derecha)
-    logo_flowable = [
-        Paragraph("grupo", logo_text_grupo),
-        Paragraph("tecfluid", logo_text_tecfluid),
-    ]
+    # 1. HEADER (Logo real a la izquierda solo si fue cargado; Título a la derecha)
+    logo_flowable = _load_logo_flowable(tpl.get("logo_base64") or "")
 
     title_flowable = [
-        Paragraph("ACTA DE PRÉSTAMO", title_style),
-        Paragraph("Solicitud de equipamiento Meta Quest", subtitle_style),
+        Paragraph(html_escape.escape(tpl["title"]), title_style),
+        Paragraph(html_escape.escape(tpl["subtitle"]), subtitle_style),
     ]
 
     header_table = Table(
@@ -636,7 +712,7 @@ def generate_acta_pdf(reservation: ReservationCreate) -> bytes:
             ""
         ],
         [
-            Paragraph("Gerencia / Depto:", field_label_style),
+            Paragraph("División Comercial:", field_label_style),
             Paragraph(reservation.commercial_management, field_val_style),
             Paragraph("Cargo:", field_label_style),
             Paragraph("Key Account Manager (KAM)", field_val_style),
@@ -649,7 +725,7 @@ def generate_acta_pdf(reservation: ReservationCreate) -> bytes:
         ],
         [
             Paragraph("Cliente / Proyecto:", field_label_style),
-            Paragraph(f"{reservation.client_name} ({reservation.duration_days} días de préstamo)", field_val_style),
+            Paragraph(f"{reservation.client_name} ({reservation.duration_days} días hábiles de préstamo)", field_val_style),
             "",
             ""
         ],
@@ -689,13 +765,13 @@ def generate_acta_pdf(reservation: ReservationCreate) -> bytes:
         ]
     ]
 
-    items = get_standard_equipment_rows(reservation)
+    items = get_standard_equipment_rows(reservation, template_items=tpl.get("base_items"))
     for it in items:
         table_data.append([
             Paragraph(str(it["quantity"]), table_cell_center),
             Paragraph(it["description"], table_cell_left),
-            Paragraph("&#9633;", table_cell_center),  # Cuadrado vacío
-            Paragraph("&#9633;", table_cell_center),
+            _empty_checkbox_drawing(),
+            _empty_checkbox_drawing(),
         ])
 
     elem_table = Table(
@@ -706,6 +782,7 @@ def generate_acta_pdf(reservation: ReservationCreate) -> bytes:
         ("BACKGROUND", (0, 0), (-1, 0), LIGHT_BLUE_BG),
         ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GRAY),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (2, 1), (3, -1), "CENTER"),
         ("TOPPADDING", (0, 0), (-1, -1), 3),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
     ]))
@@ -715,12 +792,7 @@ def generate_acta_pdf(reservation: ReservationCreate) -> bytes:
     # 4. SECCIÓN 3: TÉRMINOS Y CONDICIONES
     story.append(Paragraph("3. TÉRMINOS Y CONDICIONES", section_heading))
 
-    terms_text = (
-        "Los equipos entregados deben ser usados exclusivamente por el usuario designado y sus respectivos "
-        "clientes para la muestra del <b>Showroom virtual Tecfluid Solutions</b>. El colaborador se hace "
-        "responsable del cuidado, protección y buen uso de los equipos en préstamo desde el momento de su "
-        "recepción hasta su devolución física."
-    )
+    terms_text = html_escape.escape(tpl["terms_text"])
     terms_table = Table(
         [[Paragraph(terms_text, terms_style)]],
         colWidths=[540],
@@ -781,7 +853,7 @@ def generate_acta_pdf(reservation: ReservationCreate) -> bytes:
     firmas_story.append(Spacer(1, 14))
 
     # FOOTER
-    footer_text = "<b>Grupo Tecfluid S.A.</b><br/>Avenida La Montaña 58, Colina, Santiago, Chile."
+    footer_text = html_escape.escape(tpl["footer_text"])
     firmas_story.append(Paragraph(footer_text, footer_style))
 
     story.append(KeepTogether(firmas_story))

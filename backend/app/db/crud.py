@@ -6,7 +6,8 @@ import json
 import logging
 from datetime import date, datetime
 from typing import List, Optional, Dict, Any
-from app.db.database import get_connection
+from app.db.database import get_connection, DB_PATH
+from app.services.gcs_persistence import backup_db_to_gcs
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +80,18 @@ def create_solicitud(data: Dict[str, Any]) -> Dict[str, Any]:
         )
         new_id = cursor.lastrowid
 
+    backup_db_to_gcs(DB_PATH)
     return get_solicitud_by_id(new_id)  # type: ignore[return-value]
+
+
+def update_solicitud_calendar(solicitud_id: int, event_id: str, event_link: str) -> None:
+    """Actualiza event_id y event_link luego de crear el evento en Google Calendar."""
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE solicitudes SET event_id = ?, event_link = ? WHERE id = ?",
+            (event_id, event_link, solicitud_id),
+        )
+    backup_db_to_gcs(DB_PATH)
 
 
 def get_all_solicitudes() -> List[Dict[str, Any]]:
@@ -124,6 +136,7 @@ def update_solicitud_estado(solicitud_id: int, nuevo_estado: str) -> Optional[Di
         if result.rowcount == 0:
             return None
 
+    backup_db_to_gcs(DB_PATH)
     return get_solicitud_by_id(solicitud_id)
 
 
@@ -173,3 +186,90 @@ def _parse_solicitud(row: Dict[str, Any]) -> Dict[str, Any]:
         pass
 
     return row
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  PLANTILLA CONFIGURABLE DEL ACTA PDF
+# ─────────────────────────────────────────────────────────────────────────────
+
+DEFAULT_ACTA_BASE_ITEMS = [
+    {"quantity": 1, "description": "Visor Meta Quest 3."},
+    {"quantity": 2, "description": "Controles."},
+    {"quantity": 1, "description": "Cable de carga."},
+    {"quantity": 4, "description": "Pila Duracell recargable."},
+    {"quantity": 1, "description": "Adaptador de carga (con adaptador de enchufe americano)."},
+    {"quantity": 1, "description": "Cargador para pilas Duracell."},
+    {"quantity": 1, "description": "Maletín para visor."},
+]
+
+DEFAULT_ACTA_TEMPLATE = {
+    "title": "ACTA DE PRÉSTAMO",
+    "subtitle": "Solicitud de equipamiento Meta Quest",
+    "terms_text": (
+        "Los equipos entregados deben ser usados exclusivamente por el usuario designado y sus respectivos "
+        "clientes para la muestra del Showroom virtual Tecfluid Solutions. El colaborador se hace "
+        "responsable del cuidado, protección y buen uso de los equipos en préstamo desde el momento de su "
+        "recepción hasta su devolución física."
+    ),
+    "footer_text": "Grupo Tecfluid S.A. — Avenida La Montaña 58, Colina, Santiago, Chile.",
+    "base_items": DEFAULT_ACTA_BASE_ITEMS,
+    "logo_base64": "",
+}
+
+
+def get_acta_template() -> Dict[str, Any]:
+    """Obtiene la plantilla actual del Acta PDF o retorna los valores por defecto."""
+    try:
+        with get_connection() as conn:
+            row = conn.execute("SELECT * FROM acta_template WHERE id = 1").fetchone()
+            if row:
+                data = dict(row)
+                try:
+                    base_items = json.loads(data.get("base_items_json") or "[]")
+                except json.JSONDecodeError:
+                    base_items = DEFAULT_ACTA_BASE_ITEMS
+                return {
+                    "title": data.get("title") or DEFAULT_ACTA_TEMPLATE["title"],
+                    "subtitle": data.get("subtitle") or DEFAULT_ACTA_TEMPLATE["subtitle"],
+                    "terms_text": data.get("terms_text") or DEFAULT_ACTA_TEMPLATE["terms_text"],
+                    "footer_text": data.get("footer_text") or DEFAULT_ACTA_TEMPLATE["footer_text"],
+                    "base_items": base_items or DEFAULT_ACTA_BASE_ITEMS,
+                    "logo_base64": data.get("logo_base64") or "",
+                    "updated_at": data.get("updated_at") or "",
+                }
+    except Exception as exc:
+        logger.warning("No se pudo leer acta_template (usando valores por defecto): %s", exc)
+    return dict(DEFAULT_ACTA_TEMPLATE)
+
+
+def save_acta_template(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Guarda o actualiza la plantilla configurable del Acta PDF."""
+    base_items_json = json.dumps(
+        data.get("base_items") or DEFAULT_ACTA_BASE_ITEMS, ensure_ascii=False
+    )
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO acta_template
+                (id, title, subtitle, terms_text, footer_text, base_items_json, logo_base64, updated_at)
+            VALUES (1, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                subtitle = excluded.subtitle,
+                terms_text = excluded.terms_text,
+                footer_text = excluded.footer_text,
+                base_items_json = excluded.base_items_json,
+                logo_base64 = excluded.logo_base64,
+                updated_at = datetime('now', 'localtime')
+            """,
+            (
+                data.get("title") or DEFAULT_ACTA_TEMPLATE["title"],
+                data.get("subtitle") or DEFAULT_ACTA_TEMPLATE["subtitle"],
+                data.get("terms_text") or DEFAULT_ACTA_TEMPLATE["terms_text"],
+                data.get("footer_text") or DEFAULT_ACTA_TEMPLATE["footer_text"],
+                base_items_json,
+                data.get("logo_base64") or "",
+            ),
+        )
+    backup_db_to_gcs(DB_PATH)
+    return get_acta_template()

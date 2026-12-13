@@ -33,6 +33,20 @@ interface Solicitud {
   created_at: string;
 }
 
+interface ActaBaseItem {
+  quantity: number;
+  description: string;
+}
+
+interface ActaTemplate {
+  title: string;
+  subtitle: string;
+  terms_text: string;
+  footer_text: string;
+  base_items: ActaBaseItem[];
+  logo_base64: string;
+}
+
 export default function AdminDashboard({ token, adminEmail, onLogout }: AdminDashboardProps) {
   const [kpis, setKpis] = useState<KPI | null>(null);
   const [solicitudes, setSolicitudes] = useState<Solicitud[]>([]);
@@ -40,6 +54,22 @@ export default function AdminDashboard({ token, adminEmail, onLogout }: AdminDas
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("TODOS");
+  const [sendingReminderId, setSendingReminderId] = useState<number | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+
+  // Estado del editor de Formato del Acta PDF
+  const [showTemplateModal, setShowTemplateModal] = useState(false);
+  const [templateLoading, setTemplateLoading] = useState(false);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [templateData, setTemplateData] = useState<ActaTemplate>({
+    title: "ACTA DE PRÉSTAMO",
+    subtitle: "Solicitud de equipamiento Meta Quest",
+    terms_text: "",
+    footer_text: "",
+    base_items: [],
+    logo_base64: "",
+  });
+  const [baseItemsText, setBaseItemsText] = useState("");
 
   const apiUrl = process.env.NEXT_PUBLIC_API_URL || "";
 
@@ -164,6 +194,109 @@ export default function AdminDashboard({ token, adminEmail, onLogout }: AdminDas
     }
   };
 
+  const handleSendReminder = async (sol: Solicitud) => {
+    setSendingReminderId(sol.id);
+    setActionFeedback(null);
+    try {
+      const res = await fetch(`${apiUrl}/api/v1/admin/solicitudes/${sol.id}/recordatorio`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || "No se pudo enviar el recordatorio.");
+      }
+      setActionFeedback(
+        `✅ Recordatorio de entrega (${sol.delivery_date}) enviado a ${sol.applicant_email} (${sol.folio}).`
+      );
+    } catch (err: unknown) {
+      const e = err as Error;
+      alert(e.message || "Error al enviar recordatorio.");
+    } finally {
+      setSendingReminderId(null);
+    }
+  };
+
+  const handleOpenTemplateModal = async () => {
+    setShowTemplateModal(true);
+    setTemplateLoading(true);
+    try {
+      const res = await fetch(`${apiUrl}/api/v1/admin/acta-template`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error("No se pudo cargar la plantilla del Acta.");
+      const data: ActaTemplate = await res.json();
+      setTemplateData(data);
+      setBaseItemsText(
+        (data.base_items || []).map((it) => `${it.quantity} | ${it.description}`).join("\n")
+      );
+    } catch (err: unknown) {
+      const e = err as Error;
+      alert(e.message || "Error al cargar el formato del Acta.");
+    } finally {
+      setTemplateLoading(false);
+    }
+  };
+
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1024 * 1024) {
+      alert("El logo no debe superar 1 MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setTemplateData((prev) => ({ ...prev, logo_base64: reader.result as string }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingTemplate(true);
+    try {
+      const parsedItems: ActaBaseItem[] = baseItemsText
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const parts = line.split("|");
+          if (parts.length >= 2) {
+            const qty = Math.max(1, parseInt(parts[0].trim(), 10) || 1);
+            const desc = parts.slice(1).join("|").trim();
+            return { quantity: qty, description: desc };
+          }
+          return { quantity: 1, description: line };
+        });
+
+      const res = await fetch(`${apiUrl}/api/v1/admin/acta-template`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ...templateData,
+          base_items: parsedItems,
+        }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || "No se pudo guardar el formato del Acta.");
+      }
+      setActionFeedback("✅ Formato del Acta PDF y logo guardados para los próximos agendamientos.");
+      setShowTemplateModal(false);
+    } catch (err: unknown) {
+      const e = err as Error;
+      alert(e.message || "Error al guardar formato del Acta.");
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
   // Filtered requests
   const filteredSolicitudes = useMemo(() => {
     return solicitudes.filter((sol) => {
@@ -233,6 +366,14 @@ export default function AdminDashboard({ token, adminEmail, onLogout }: AdminDas
               <span>{adminEmail}</span>
             </div>
           )}
+          <button
+            type="button"
+            className={styles.navPortalBtn}
+            onClick={handleOpenTemplateModal}
+          >
+            <span>📄</span>
+            <span>Formato Acta PDF</span>
+          </button>
           <Link href="/" className={styles.navPortalBtn}>
             <span>←</span>
             <span>Portal de Reservas</span>
@@ -242,6 +383,39 @@ export default function AdminDashboard({ token, adminEmail, onLogout }: AdminDas
           </button>
         </div>
       </header>
+
+      {/* Feedback banner */}
+      {actionFeedback && (
+        <div
+          style={{
+            marginBottom: "16px",
+            padding: "12px 16px",
+            borderRadius: "10px",
+            background: "rgba(16, 185, 129, 0.12)",
+            border: "1px solid rgba(16, 185, 129, 0.35)",
+            color: "#6ee7b7",
+            fontSize: "13px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <span>{actionFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setActionFeedback(null)}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "#6ee7b7",
+              cursor: "pointer",
+              fontWeight: 700,
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       {kpis && (
@@ -329,10 +503,10 @@ export default function AdminDashboard({ token, adminEmail, onLogout }: AdminDas
                 <th>Folio</th>
                 <th>KAM Responsable</th>
                 <th>Cliente Destinatario</th>
-                <th>Gerencia</th>
+                <th>División Comercial</th>
                 <th>Fecha Devolución</th>
                 <th>Estado</th>
-                <th style={{ textAlign: "center" }}>Acta PDF</th>
+                <th style={{ textAlign: "center" }}>Acciones</th>
               </tr>
             </thead>
             <tbody>
@@ -378,15 +552,33 @@ export default function AdminDashboard({ token, adminEmail, onLogout }: AdminDas
                     </select>
                   </td>
                   <td style={{ textAlign: "center" }}>
-                    <button
-                      type="button"
-                      className={styles.actaBtn}
-                      onClick={() => handleDownloadActa(sol.id, sol.folio, sol.client_name)}
-                      title="Descargar Acta de Préstamo oficial en PDF"
-                    >
-                      <span>📥</span>
-                      <span>PDF</span>
-                    </button>
+                    <div style={{ display: "inline-flex", gap: "8px", alignItems: "center" }}>
+                      <button
+                        type="button"
+                        className={styles.actaBtn}
+                        onClick={() => handleDownloadActa(sol.id, sol.folio, sol.client_name)}
+                        title="Descargar Acta de Préstamo oficial en PDF"
+                      >
+                        <span>📥</span>
+                        <span>PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.actaBtn}
+                        disabled={sendingReminderId === sol.id}
+                        onClick={() => handleSendReminder(sol)}
+                        title="Enviar recordatorio de fecha de entrega al usuario (1 día antes / manual)"
+                        style={{
+                          borderColor: "rgba(251, 191, 36, 0.4)",
+                          color: "#fbbf24",
+                        }}
+                      >
+                        <span>🔔</span>
+                        <span>
+                          {sendingReminderId === sol.id ? "Enviando..." : "Recordatorio Entrega"}
+                        </span>
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -405,6 +597,201 @@ export default function AdminDashboard({ token, adminEmail, onLogout }: AdminDas
           </table>
         </div>
       </div>
+
+      {/* Modal Editor de Formato del Acta PDF */}
+      {showTemplateModal && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(2, 6, 23, 0.8)",
+            backdropFilter: "blur(6px)",
+            zIndex: 1000,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "20px",
+          }}
+        >
+          <div
+            style={{
+              width: "100%",
+              maxWidth: "680px",
+              maxHeight: "90vh",
+              overflowY: "auto",
+              background: "#0f172a",
+              border: "1px solid rgba(56, 189, 248, 0.25)",
+              borderRadius: "16px",
+              padding: "24px",
+              color: "#f8fafc",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: "18px",
+              }}
+            >
+              <h3 style={{ margin: 0, fontSize: "18px" }}>
+                📄 Configurar Formato del Acta PDF y Logo
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowTemplateModal(false)}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "#94a3b8",
+                  fontSize: "18px",
+                  cursor: "pointer",
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {templateLoading ? (
+              <p style={{ color: "#94a3b8" }}>Cargando configuración del Acta...</p>
+            ) : (
+              <form onSubmit={handleSaveTemplate} style={{ display: "grid", gap: "14px" }}>
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", color: "#94a3b8", marginBottom: "6px" }}>
+                    Logo Real (PNG / JPG — opcional, reemplaza espacio superior izquierdo)
+                  </label>
+                  <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg"
+                      onChange={handleLogoUpload}
+                      style={{ fontSize: "13px" }}
+                    />
+                    {templateData.logo_base64 && (
+                      <>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={templateData.logo_base64}
+                          alt="Vista previa logo"
+                          style={{
+                            maxHeight: "42px",
+                            background: "#fff",
+                            padding: "4px 8px",
+                            borderRadius: "6px",
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setTemplateData((p) => ({ ...p, logo_base64: "" }))}
+                          style={{
+                            background: "rgba(239, 68, 68, 0.15)",
+                            border: "1px solid rgba(239, 68, 68, 0.4)",
+                            color: "#fca5a5",
+                            borderRadius: "6px",
+                            padding: "4px 10px",
+                            fontSize: "12px",
+                            cursor: "pointer",
+                          }}
+                        >
+                          Quitar Logo
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                  <div>
+                    <label style={{ display: "block", fontSize: "12px", color: "#94a3b8", marginBottom: "4px" }}>
+                      Título del Documento
+                    </label>
+                    <input
+                      type="text"
+                      value={templateData.title}
+                      onChange={(e) => setTemplateData((p) => ({ ...p, title: e.target.value }))}
+                      className={styles.searchInput}
+                      style={{ width: "100%" }}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontSize: "12px", color: "#94a3b8", marginBottom: "4px" }}>
+                      Subtítulo
+                    </label>
+                    <input
+                      type="text"
+                      value={templateData.subtitle}
+                      onChange={(e) => setTemplateData((p) => ({ ...p, subtitle: e.target.value }))}
+                      className={styles.searchInput}
+                      style={{ width: "100%" }}
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", color: "#94a3b8", marginBottom: "4px" }}>
+                    Detalle de Elementos Base (formato: Cantidad | Descripción, uno por línea)
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={baseItemsText}
+                    onChange={(e) => setBaseItemsText(e.target.value)}
+                    className={styles.searchInput}
+                    style={{ width: "100%", fontFamily: "monospace", fontSize: "12px" }}
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", color: "#94a3b8", marginBottom: "4px" }}>
+                    Términos y Condiciones
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={templateData.terms_text}
+                    onChange={(e) => setTemplateData((p) => ({ ...p, terms_text: e.target.value }))}
+                    className={styles.searchInput}
+                    style={{ width: "100%" }}
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: "block", fontSize: "12px", color: "#94a3b8", marginBottom: "4px" }}>
+                    Pie de Página
+                  </label>
+                  <input
+                    type="text"
+                    value={templateData.footer_text}
+                    onChange={(e) => setTemplateData((p) => ({ ...p, footer_text: e.target.value }))}
+                    className={styles.searchInput}
+                    style={{ width: "100%" }}
+                    required
+                  />
+                </div>
+
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "6px" }}>
+                  <button
+                    type="button"
+                    className={styles.logoutBtn}
+                    onClick={() => setShowTemplateModal(false)}
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className={styles.navPortalBtn}
+                    disabled={savingTemplate}
+                  >
+                    {savingTemplate ? "Guardando..." : "Guardar Formato del Acta"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

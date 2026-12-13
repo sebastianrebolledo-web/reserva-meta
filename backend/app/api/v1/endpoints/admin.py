@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, Response, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
 
 from app.db import crud
 import json
@@ -23,7 +24,7 @@ from app.schemas.admin import (
     VerifyCodeRequest,
 )
 from app.services.auth_service import authenticate_admin, verify_access_token, create_access_token
-from app.services.google_gmail import send_admin_otp_email
+from app.services.google_gmail import send_admin_otp_email, send_return_reminder_email
 from app.services.acta_generator import generate_acta_pdf
 from app.schemas.reservation import EquipmentItem, ReservationCreate
 from app.core.config import settings
@@ -260,3 +261,62 @@ async def download_acta(solicitud_id: int) -> Response:
 )
 async def list_inventory() -> List[Dict[str, Any]]:
     return crud.get_all_inventory()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Recordatorio de Fecha de Entrega
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.post(
+    "/solicitudes/{solicitud_id}/recordatorio",
+    summary="Enviar recordatorio de entrega al usuario",
+    dependencies=[Depends(require_admin)],
+)
+async def send_delivery_reminder(solicitud_id: int) -> Dict[str, Any]:
+    sol = crud.get_solicitud_by_id(solicitud_id)
+    if not sol:
+        raise HTTPException(status_code=404, detail="Solicitud no encontrada.")
+
+    result = send_return_reminder_email(sol)
+    return {
+        "success": True,
+        "message": f"Recordatorio enviado a {sol['applicant_email']} para entrega el {sol['delivery_date']}.",
+        "is_mock": result.get("is_mock", False),
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Formato Configurable del Acta PDF + Logo Real
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ActaBaseItemSchema(BaseModel):
+    quantity: int = Field(default=1, ge=1)
+    description: str = Field(..., min_length=1, max_length=250)
+
+
+class ActaTemplateUpdateRequest(BaseModel):
+    title: str = Field(..., min_length=2, max_length=120)
+    subtitle: str = Field(..., min_length=2, max_length=180)
+    terms_text: str = Field(..., min_length=5, max_length=2000)
+    footer_text: str = Field(..., min_length=2, max_length=300)
+    base_items: List[ActaBaseItemSchema] = Field(..., min_length=1)
+    logo_base64: str = Field(default="")
+
+
+@router.get(
+    "/acta-template",
+    summary="Obtener formato actual del Acta PDF",
+    dependencies=[Depends(require_admin)],
+)
+async def get_acta_template_endpoint() -> Dict[str, Any]:
+    return crud.get_acta_template()
+
+
+@router.put(
+    "/acta-template",
+    summary="Guardar formato del Acta PDF y logo real",
+    dependencies=[Depends(require_admin)],
+)
+async def update_acta_template_endpoint(body: ActaTemplateUpdateRequest) -> Dict[str, Any]:
+    payload = body.model_dump() if hasattr(body, "model_dump") else body.dict()
+    return crud.save_acta_template(payload)

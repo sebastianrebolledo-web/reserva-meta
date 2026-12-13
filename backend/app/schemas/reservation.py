@@ -13,13 +13,24 @@ class EquipmentItem(BaseModel):
     serial_or_notes: Optional[str] = Field(default=None, description="Número de serie o detalle adicional")
 
 
+def add_business_days(start_date: date, business_days: int) -> date:
+    """Suma días hábiles (lunes a viernes) a partir de start_date."""
+    current = start_date
+    added = 0
+    while added < business_days:
+        current += timedelta(days=1)
+        if current.weekday() < 5:  # 0=lunes .. 4=viernes
+            added += 1
+    return current
+
+
 class ReservationBase(BaseModel):
     applicant_email: str = Field(..., description="Correo del solicitante (@grupotecfluid.com)")
     kam_name: str = Field(..., min_length=2, max_length=120, description="KAM Responsable")
-    commercial_management: str = Field(..., min_length=2, max_length=120, description="Gerencia Comercial")
+    commercial_management: str = Field(..., min_length=2, max_length=120, description="División Comercial")
     client_name: str = Field(..., min_length=2, max_length=150, description="Nombre del cliente")
     request_date: date = Field(..., description="Fecha de inicio o solicitud del equipo")
-    duration_days: int = Field(..., ge=1, le=90, description="Tiempo de petición en días")
+    duration_days: int = Field(..., ge=1, le=90, description="Tiempo de petición en días hábiles")
     equipment_details: List[EquipmentItem] = Field(..., min_length=1, description="Detalles de los equipos y accesorios solicitados")
     notes: Optional[str] = Field(default=None, max_length=1000, description="Observaciones o notas adicionales")
 
@@ -44,11 +55,11 @@ class ReservationCreate(ReservationBase):
 
     @model_validator(mode="after")
     def compute_delivery_date(self) -> "ReservationCreate":
-        expected_date = self.request_date + timedelta(days=self.duration_days)
+        expected_date = add_business_days(self.request_date, self.duration_days)
         if self.delivery_date is None:
             self.delivery_date = expected_date
         elif self.delivery_date != expected_date:
-            # Asegura consistencia reactiva
+            # Asegura consistencia reactiva con cálculo de días hábiles
             self.delivery_date = expected_date
         return self
 

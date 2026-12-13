@@ -15,20 +15,26 @@ const DEFAULT_EQUIPMENT: EquipmentSelection[] = [
   { name: "Visor Meta Quest 3 (128GB)", quantity: 1, selected: true },
   { name: "Controles Touch Plus (Par Izq/Der)", quantity: 1, selected: true },
   { name: "Cable Link USB-C (5 metros)", quantity: 1, selected: false },
-  { name: "Cargador Rápido 45W + Cable USB-C", quantity: 1, selected: true },
-  { name: "Estuche Rígido de Transporte", quantity: 1, selected: true },
   { name: "Correa Elite Strap con Batería", quantity: 1, selected: false },
 ];
 
 const COMMERCIAL_MANAGEMENTS = [
-  "GC - IHH",
-  "GC - FGP",
-  "Gerencia Comercial Minería",
-  "Gerencia Comercial Celulosa & Papel",
-  "Gerencia Comercial Energía & Utilities",
-  "Gerencia Comercial Industrial & Alimentos",
-  "Gerencia Comercial Proyectos Especiales",
-  "Otras",
+  "Industrial Norte (IN)",
+  "AMSA (AMSA)",
+  "BHP (BHP)",
+  "Capstone Copper (MB)",
+  "Codelco Centro + Anglo (CC&A)",
+  "Codelco Norte (CN)",
+  "Gerencia General",
+  "Industrial Centro (IC)",
+  "Industrial Sur (IS)",
+  "Mercado Higiénico (HYG)",
+  "Minería Cobre & Oro (MCO)",
+  "Minería No Metálica (MNM)",
+  "Oil & Gas (O&G)",
+  "PM Transversales",
+  "Teck / CMDIC (T&C)",
+  "Tratamiento de Aguas (TA)",
 ];
 
 export default function ReservationForm({ userEmail, authToken, onLogout }: ReservationFormProps) {
@@ -75,9 +81,20 @@ export default function ReservationForm({ userEmail, authToken, onLogout }: Rese
       const startDate = new Date(parts[0], parts[1] - 1, parts[2]);
       
       const targetDate = new Date(startDate);
-      targetDate.setDate(targetDate.getDate() + Number(durationDays));
+      let added = 0;
+      const daysToAdd = Number(durationDays);
+      while (added < daysToAdd) {
+        targetDate.setDate(targetDate.getDate() + 1);
+        const day = targetDate.getDay();
+        if (day !== 0 && day !== 6) {
+          added += 1;
+        }
+      }
 
-      const isoDate = targetDate.toISOString().split("T")[0];
+      const yyyy = targetDate.getFullYear();
+      const mm = String(targetDate.getMonth() + 1).padStart(2, "0");
+      const dd = String(targetDate.getDate()).padStart(2, "0");
+      const isoDate = `${yyyy}-${mm}-${dd}`;
 
       // Formato amigable en español utilizando Intl nativo del navegador
       const formatter = new Intl.DateTimeFormat("es-CL", {
@@ -257,7 +274,7 @@ export default function ReservationForm({ userEmail, authToken, onLogout }: Rese
 
             <div className={styles.field}>
               <label htmlFor="comm-mgmt" className={styles.label}>
-                Gerencia Comercial *
+                División Comercial *
               </label>
               <select
                 id="comm-mgmt"
@@ -309,7 +326,7 @@ export default function ReservationForm({ userEmail, authToken, onLogout }: Rese
 
             <div className={styles.field}>
               <label htmlFor="duration-days" className={styles.label}>
-                Tiempo de Petición (Días) *
+                Tiempo de Petición (Días Hábiles) *
               </label>
               <input
                 id="duration-days"
@@ -331,7 +348,7 @@ export default function ReservationForm({ userEmail, authToken, onLogout }: Rese
               <span className={styles.dateValue}>{formattedDeliveryDate}</span>
             </div>
             <div className={styles.durationTag}>
-              {durationDays} {durationDays === 1 ? "día de préstamo" : "días de préstamo"}
+              {durationDays} {durationDays === 1 ? "día hábil de préstamo" : "días hábiles de préstamo"}
             </div>
           </div>
 

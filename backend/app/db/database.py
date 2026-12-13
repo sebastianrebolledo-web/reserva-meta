@@ -35,6 +35,8 @@ def get_connection():
 
 def init_db() -> None:
     """Crea las tablas si no existen e inserta el inventario base de equipos."""
+    from app.services.gcs_persistence import restore_db_from_gcs
+    restore_db_from_gcs(DB_PATH)
     with get_connection() as conn:
         conn.executescript("""
             -- ──────────────────────────────────────────
@@ -68,6 +70,20 @@ def init_db() -> None:
                 estado              TEXT    NOT NULL DEFAULT 'En préstamo'
                                         CHECK(estado IN ('En préstamo', 'Entregado', 'Vencido')),
                 created_at          TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+            );
+
+            -- ──────────────────────────────────────────
+            -- Plantilla configurable del Acta PDF
+            -- ──────────────────────────────────────────
+            CREATE TABLE IF NOT EXISTS acta_template (
+                id              INTEGER PRIMARY KEY CHECK(id = 1),
+                title           TEXT    NOT NULL,
+                subtitle        TEXT    NOT NULL,
+                terms_text      TEXT    NOT NULL,
+                footer_text     TEXT    NOT NULL,
+                base_items_json TEXT    NOT NULL,
+                logo_base64     TEXT    DEFAULT '',
+                updated_at      TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
             );
         """)
 

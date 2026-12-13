@@ -50,8 +50,15 @@ gcloud services enable \
   cloudbuild.googleapis.com \
   artifactregistry.googleapis.com \
   secretmanager.googleapis.com \
+  storage.googleapis.com \
   --project "$PROJECT_ID" --quiet
 echo "✓ APIs habilitadas."
+
+# Crear bucket de persistencia SQLite si no existe
+if ! gcloud storage buckets describe "gs://${PROJECT_ID}-data" --project "$PROJECT_ID" >/dev/null 2>&1; then
+  echo "   Creando bucket de persistencia gs://${PROJECT_ID}-data..."
+  gcloud storage buckets create "gs://${PROJECT_ID}-data" --project "$PROJECT_ID" --location="$REGION" --quiet
+fi
 
 # ──────────────────────────────────────────────
 # PASO 2: Crear secretos en Secret Manager (solo si no existen)

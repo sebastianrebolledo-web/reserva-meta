@@ -86,7 +86,7 @@ def send_reservation_email(
           <table style="width:100%;border-collapse:collapse;font-size:14px;margin:20px 0;background:#f1f5f9;border-radius:8px;">
             <tr><td style="padding:7px 14px;font-weight:600;width:42%;color:#475569;">KAM Responsable:</td>
                 <td style="padding:7px 14px;font-weight:700;">{reservation.kam_name}</td></tr>
-            <tr style="background:#e8f0fe20;"><td style="padding:7px 14px;font-weight:600;color:#475569;">Gerencia Comercial:</td>
+            <tr style="background:#e8f0fe20;"><td style="padding:7px 14px;font-weight:600;color:#475569;">División Comercial:</td>
                 <td style="padding:7px 14px;">{reservation.commercial_management}</td></tr>
             <tr><td style="padding:7px 14px;font-weight:600;color:#475569;">Correo Solicitante:</td>
                 <td style="padding:7px 14px;">{reservation.applicant_email}</td></tr>
@@ -152,7 +152,7 @@ def send_reservation_email(
         f"Acta de Préstamo – Meta Quest\n"
         f"===============================\n\n"
         f"Solicitante: {reservation.kam_name} ({reservation.applicant_email})\n"
-        f"Gerencia Comercial: {reservation.commercial_management}\n"
+        f"División Comercial: {reservation.commercial_management}\n"
         f"Cliente: {reservation.client_name}\n"
         f"Fecha Solicitud: {reservation.request_date.strftime('%d/%m/%Y')}\n"
         f"Días de Préstamo: {reservation.duration_days}\n"
@@ -355,5 +355,100 @@ def send_user_otp_email(recipient_email: str, otp_code: str) -> Dict[str, Any]:
         return {"sent": True, "is_mock": False, "message_id": sent_msg.get("id")}
     except Exception as exc:
         logger.error("Error al enviar OTP vía Gmail API: %s", exc)
+        raise RuntimeError(f"Error en Gmail API: {exc}") from exc
+
+
+def send_return_reminder_email(solicitud: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Envía un recordatorio de devolución de equipos Meta Quest al solicitante
+    (programado/enviado 1 día antes o desde el perfil de administrador).
+    """
+    creds = get_google_credentials()
+    folio = solicitud.get("folio", "")
+    recipient_email = solicitud.get("applicant_email", "")
+    kam_name = solicitud.get("kam_name", "")
+    client_name = solicitud.get("client_name", "")
+    delivery_date = solicitud.get("delivery_date", "")
+
+    subject = f"[Recordatorio de Entrega] Devolución Meta Quest — {client_name} ({folio})"
+
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+    <head><meta charset="utf-8"></head>
+    <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
+                 line-height:1.6;color:#1e293b;background-color:#f8fafc;padding:24px;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;
+                  border-radius:12px;overflow:hidden;">
+        <div style="background:#024c80;padding:18px 24px;">
+          <p style="color:#7dd3fc;font-size:11px;margin:0 0 4px;text-transform:uppercase;letter-spacing:1px;font-weight:700;">
+            Grupo Tecfluid — Recordatorio de Entrega
+          </p>
+          <h2 style="color:#ffffff;margin:0;font-size:18px;font-weight:700;">
+            Recordatorio de Devolución de Equipos Meta Quest
+          </h2>
+        </div>
+        <div style="padding:24px;">
+          <p style="margin-top:0;">Hola <strong>{kam_name}</strong>,</p>
+          <p>
+            Te recordamos que el préstamo de equipamiento <strong>Meta Quest</strong> asociado a la
+            solicitud <strong>{folio}</strong> tiene fecha de devolución pactada para el
+            <strong>{delivery_date}</strong>.
+          </p>
+          <table style="width:100%;border-collapse:collapse;margin:16px 0;font-size:14px;">
+            <tr>
+              <td style="padding:6px 10px;font-weight:600;color:#475569;">Folio:</td>
+              <td style="padding:6px 10px;">{folio}</td>
+            </tr>
+            <tr style="background:#f8fafc;">
+              <td style="padding:6px 10px;font-weight:600;color:#475569;">Cliente:</td>
+              <td style="padding:6px 10px;">{client_name}</td>
+            </tr>
+            <tr>
+              <td style="padding:6px 10px;font-weight:600;color:#475569;">Fecha de Devolución Pactada:</td>
+              <td style="padding:6px 10px;font-weight:700;color:#024c80;">{delivery_date}</td>
+            </tr>
+          </table>
+          <p style="font-size:13px;color:#475569;">
+            Por favor coordina la entrega física del visor y todos sus accesorios con el área de Soporte TI
+            ({settings.IT_SUPPORT_EMAIL}) en la fecha indicada.
+          </p>
+        </div>
+        <div style="background:#f1f5f9;padding:12px 24px;text-align:center;font-size:11px;color:#64748b;">
+          Grupo Tecfluid S.A. | Sistema de Reservas Meta Quest
+        </div>
+      </div>
+    </body>
+    </html>
+    """
+
+    plain_content = (
+        f"Hola {kam_name},\n\n"
+        f"Recordatorio de entrega: tu préstamo de equipos Meta Quest (Folio {folio}) "
+        f"para el cliente {client_name} tiene fecha de devolución pactada el {delivery_date}.\n\n"
+        f"Por favor coordina la devolución con Soporte TI ({settings.IT_SUPPORT_EMAIL})."
+    )
+
+    mime_message = MIMEMultipart("alternative")
+    mime_message["Subject"] = subject
+    mime_message["From"] = settings.GMAIL_SENDER_EMAIL
+    mime_message["To"] = recipient_email
+    mime_message["Cc"] = ", ".join(settings.it_support_recipients)
+    mime_message.attach(MIMEText(plain_content, "plain", "utf-8"))
+    mime_message.attach(MIMEText(html_content, "html", "utf-8"))
+
+    raw_message = base64.urlsafe_b64encode(mime_message.as_bytes()).decode("utf-8")
+
+    if not creds:
+        logger.info("[MODO SIMULACIÓN] Recordatorio enviado a '%s' para folio %s", recipient_email, folio)
+        return {"sent": True, "is_mock": True, "message_id": f"mock-rem-{folio}"}
+
+    try:
+        service = build("gmail", "v1", credentials=creds, cache_discovery=False)
+        sent_msg = service.users().messages().send(userId="me", body={"raw": raw_message}).execute()
+        logger.info("Recordatorio de devolución enviado a %s. ID: %s", recipient_email, sent_msg.get("id"))
+        return {"sent": True, "is_mock": False, "message_id": sent_msg.get("id")}
+    except Exception as exc:
+        logger.error("Error al enviar recordatorio vía Gmail API: %s", exc)
         raise RuntimeError(f"Error en Gmail API: {exc}") from exc
 

@@ -27,6 +27,7 @@ router = APIRouter()
 )
 async def create_reservation(
     reservation: ReservationCreate,
+    request: Request,
     current_user: Dict[str, Any] = Depends(get_current_user_optional),
 ) -> ReservationResponse:
     # Si viene con sesión autenticada, verificar que coincida con el solicitante (salvo admin)
@@ -39,25 +40,13 @@ async def create_reservation(
                 detail=f"Tu sesión autenticada ({auth_email}) no coincide con el correo solicitante ({req_email}).",
             )
     try:
+        from app.db import crud
 
-
-        # 1. Crear evento en Google Calendar
-        calendar_result = create_calendar_event(reservation)
-        event_id = calendar_result.get("id")
-        event_link = calendar_result.get("htmlLink")
-
-        # 2. Enviar correo con Acta PDF adjunta vía Gmail API
-        email_result = send_reservation_email(
-            reservation,
-            calendar_link=event_link,
-            include_acta_pdf=True,
-        )
-        email_sent = email_result.get("sent", False)
-
-        # 3. Guardar registro en la base de datos local SQLite
+        # 1. Guardar registro en SQLite primero para obtener el folio oficial
+        saved_sol = None
+        folio = None
         try:
-            from app.db import crud
-            crud.create_solicitud({
+            saved_sol = crud.create_solicitud({
                 "applicant_email": str(reservation.applicant_email),
                 "kam_name": reservation.kam_name,
                 "commercial_management": reservation.commercial_management,
@@ -70,11 +59,39 @@ async def create_reservation(
                     for item in reservation.equipment_details
                 ],
                 "notes": reservation.notes or "",
-                "event_id": event_id or "",
-                "event_link": event_link or "",
+                "event_id": "",
+                "event_link": "",
             })
+            folio = saved_sol.get("folio") if saved_sol else None
         except Exception as db_err:
             logger.error("Error al persistir solicitud en base de datos: %s", db_err)
+
+        # Construir URL pública del Acta PDF para adjuntar en Google Calendar
+        public_base = (settings.FRONTEND_URL or str(request.base_url)).rstrip("/")
+        acta_pdf_url = f"{public_base}/api/v1/reservations/acta/{folio}.pdf" if folio else None
+
+        # 2. Crear evento en Google Calendar (adjuntando el Acta PDF y recordatorio 1 día antes)
+        calendar_result = create_calendar_event(
+            reservation,
+            folio=folio,
+            acta_pdf_url=acta_pdf_url,
+        )
+        event_id = calendar_result.get("id")
+        event_link = calendar_result.get("htmlLink")
+
+        if saved_sol and event_id:
+            try:
+                crud.update_solicitud_calendar(saved_sol["id"], event_id or "", event_link or "")
+            except Exception as upd_err:
+                logger.warning("No se pudo actualizar event_id en BD: %s", upd_err)
+
+        # 3. Enviar correo con Acta PDF adjunta vía Gmail API
+        email_result = send_reservation_email(
+            reservation,
+            calendar_link=event_link,
+            include_acta_pdf=True,
+        )
+        email_sent = email_result.get("sent", False)
 
         # 4. Resumen descriptivo de los equipos
         equipment_summary = ", ".join(
@@ -155,6 +172,47 @@ async def preview_acta_html(reservation: ReservationCreate) -> HTMLResponse:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error al generar el Acta HTML: {str(exc)}"
         )
+
+
+@router.get(
+    "/acta/{folio}.pdf",
+    summary="Descargar Acta de Préstamo en PDF por Folio",
+    description="Permite descargar el Acta de Préstamo oficial en PDF asociada a un folio (usado también desde Google Calendar).",
+    response_class=Response,
+)
+async def get_acta_pdf_by_folio(folio: str) -> Response:
+    from datetime import date
+    from app.db import crud
+    from app.schemas.reservation import EquipmentItem
+
+    sol = crud.get_solicitud_by_folio(folio)
+    if not sol:
+        raise HTTPException(status_code=404, detail="Acta no encontrada para el folio indicado.")
+
+    equipment = [
+        EquipmentItem(**item) if isinstance(item, dict) else item
+        for item in sol["equipment_details"]
+    ]
+    reservation = ReservationCreate(
+        applicant_email=sol["applicant_email"],
+        kam_name=sol["kam_name"],
+        commercial_management=sol["commercial_management"],
+        client_name=sol["client_name"],
+        request_date=date.fromisoformat(sol["request_date"]),
+        duration_days=sol["duration_days"],
+        equipment_details=equipment,
+        notes=sol.get("notes") or "",
+    )
+    pdf_bytes = generate_acta_pdf(reservation)
+    filename = f"Acta_{sol['folio']}_{sol['client_name'].replace(' ', '_')}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}"',
+            "Content-Length": str(len(pdf_bytes)),
+        },
+    )
 
 
 @router.get(
