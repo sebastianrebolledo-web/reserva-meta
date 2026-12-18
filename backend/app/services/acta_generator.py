@@ -733,22 +733,24 @@ def generate_acta_pdf(reservation: ReservationCreate) -> bytes:
 
     solicitante_table = Table(
         solicitante_data,
-        colWidths=[120, 160, 110, 150],
-        rowHeights=[18, 18, 18, 18],
+        colWidths=[125, 165, 110, 140],
     )
     solicitante_table.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("LEFTPADDING", (0, 0), (-1, -1), 2),
         ("RIGHTPADDING", (0, 0), (-1, -1), 2),
-        ("TOPPADDING", (0, 0), (-1, -1), 1),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        # Unir columnas para Nombre del colaborador y Cliente / Proyecto (evita saltos y superposición)
+        ("SPAN", (1, 0), (3, 0)),
+        ("SPAN", (1, 3), (3, 3)),
         # Línea inferior subrayada para cada valor
-        ("LINEBELOW", (1, 0), (1, 0), 0.75, TEXT_DARK),
+        ("LINEBELOW", (1, 0), (3, 0), 0.75, TEXT_DARK),
         ("LINEBELOW", (1, 1), (1, 1), 0.75, TEXT_DARK),
         ("LINEBELOW", (3, 1), (3, 1), 0.75, TEXT_DARK),
         ("LINEBELOW", (1, 2), (1, 2), 0.75, TEXT_DARK),
         ("LINEBELOW", (3, 2), (3, 2), 0.75, TEXT_DARK),
-        ("LINEBELOW", (1, 3), (1, 3), 0.75, TEXT_DARK),
+        ("LINEBELOW", (1, 3), (3, 3), 0.75, TEXT_DARK),
     ]))
     story.append(solicitante_table)
     story.append(Spacer(1, 14))

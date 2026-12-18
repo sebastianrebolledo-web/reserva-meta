@@ -140,6 +140,16 @@ def update_solicitud_estado(solicitud_id: int, nuevo_estado: str) -> Optional[Di
     return get_solicitud_by_id(solicitud_id)
 
 
+def delete_solicitud(solicitud_id: int) -> bool:
+    """Elimina una solicitud de reserva por ID y respalda la BD en GCS."""
+    with get_connection() as conn:
+        result = conn.execute("DELETE FROM solicitudes WHERE id = ?", (solicitud_id,))
+        if result.rowcount == 0:
+            return False
+    backup_db_to_gcs(DB_PATH)
+    return True
+
+
 def get_kpi_summary() -> Dict[str, Any]:
     """KPIs para el panel de administración."""
     with get_connection() as conn:

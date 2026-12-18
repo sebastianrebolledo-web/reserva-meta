@@ -55,6 +55,7 @@ export default function AdminDashboard({ token, adminEmail, onLogout }: AdminDas
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("TODOS");
   const [sendingReminderId, setSendingReminderId] = useState<number | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
   // Estado del editor de Formato del Acta PDF
@@ -214,6 +215,33 @@ export default function AdminDashboard({ token, adminEmail, onLogout }: AdminDas
       alert(e.message || "Error al enviar recordatorio.");
     } finally {
       setSendingReminderId(null);
+    }
+  };
+
+  const handleDeleteSolicitud = async (sol: Solicitud) => {
+    const confirmed = window.confirm(
+      `¿Seguro que deseas eliminar el agendamiento ${sol.folio} (${sol.client_name}) del historial?`
+    );
+    if (!confirmed) return;
+
+    setDeletingId(sol.id);
+    setActionFeedback(null);
+    try {
+      const res = await fetch(`${apiUrl}/api/v1/admin/solicitudes/${sol.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "No se pudo eliminar el agendamiento.");
+      }
+      setActionFeedback(`🗑️ ${data.message || `Agendamiento ${sol.folio} eliminado.`}`);
+      fetchData();
+    } catch (err: unknown) {
+      const e = err as Error;
+      alert(e.message || "Error al eliminar el agendamiento.");
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -552,7 +580,7 @@ export default function AdminDashboard({ token, adminEmail, onLogout }: AdminDas
                     </select>
                   </td>
                   <td style={{ textAlign: "center" }}>
-                    <div style={{ display: "inline-flex", gap: "8px", alignItems: "center" }}>
+                    <div style={{ display: "inline-flex", gap: "6px", alignItems: "center", flexWrap: "nowrap" }}>
                       <button
                         type="button"
                         className={styles.actaBtn}
@@ -575,8 +603,18 @@ export default function AdminDashboard({ token, adminEmail, onLogout }: AdminDas
                       >
                         <span>🔔</span>
                         <span>
-                          {sendingReminderId === sol.id ? "Enviando..." : "Recordatorio Entrega"}
+                          {sendingReminderId === sol.id ? "..." : "Recordatorio"}
                         </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.deleteBtn}
+                        disabled={deletingId === sol.id}
+                        onClick={() => handleDeleteSolicitud(sol)}
+                        title="Eliminar agendamiento del historial"
+                      >
+                        <span>🗑️</span>
+                        <span>{deletingId === sol.id ? "..." : "Eliminar"}</span>
                       </button>
                     </div>
                   </td>

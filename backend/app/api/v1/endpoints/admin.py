@@ -209,6 +209,42 @@ async def update_estado(solicitud_id: int, body: UpdateEstadoRequest) -> Dict[st
     return updated
 
 
+@router.delete(
+    "/solicitudes/{solicitud_id}",
+    summary="Eliminar un agendamiento del historial",
+    dependencies=[Depends(require_admin)],
+)
+async def delete_solicitud_endpoint(solicitud_id: int) -> Dict[str, Any]:
+    sol = crud.get_solicitud_by_id(solicitud_id)
+    if not sol:
+        raise HTTPException(status_code=404, detail="Solicitud no encontrada.")
+
+    # Si tiene evento asociado en Google Calendar, intentar cancelarlo sin bloquear el borrado local
+    event_id = sol.get("event_id")
+    if event_id and not str(event_id).startswith("mock-"):
+        try:
+            from googleapiclient.discovery import build
+            from app.services.google_auth import get_google_credentials
+
+            creds = get_google_credentials()
+            if creds:
+                service = build("calendar", "v3", credentials=creds, cache_discovery=False)
+                service.events().delete(
+                    calendarId=settings.GOOGLE_CALENDAR_ID,
+                    eventId=event_id,
+                ).execute()
+        except Exception as cal_exc:
+            logging.getLogger(__name__).warning(
+                "No se pudo eliminar evento Calendar %s (puede no existir): %s", event_id, cal_exc
+            )
+
+    deleted = crud.delete_solicitud(solicitud_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="No se pudo eliminar la solicitud.")
+
+    return {"success": True, "message": f"Agendamiento {sol['folio']} eliminado correctamente."}
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 #  Descarga del Acta PDF
 # ─────────────────────────────────────────────────────────────────────────────
